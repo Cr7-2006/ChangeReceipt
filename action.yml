@@ -1,0 +1,17 @@
+name: ChangeReceipt
+description: Create an evidence-backed Markdown receipt from GitHub checks for a commit.
+author: Cr7-2006
+inputs:
+  github-token:
+    description: Token used to read check runs and update a pull request comment.
+    required: true
+  comment:
+    description: Update a receipt comment on pull requests.
+    required: false
+    default: "true"
+outputs:
+  receipt-path:
+    description: Path to the generated Markdown receipt.
+runs:
+  using: node20
+  main: src/index.js
