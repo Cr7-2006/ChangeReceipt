@@ -32,7 +32,7 @@ jobs:
           RECEIPT_PATH: ${{ steps.receipt.outputs.receipt-path }}
           JSON_PATH: ${{ steps.receipt.outputs.json-path }}
         run: |
-          node -e '
+          node <<'NODE'
             const assert = require("node:assert/strict");
             const fs = require("node:fs");
             assert.ok(fs.statSync(process.env.RECEIPT_PATH).isFile(), "Markdown receipt must exist");
@@ -64,7 +64,7 @@ jobs:
               ),
               "the smoke job's own check run must not appear as evidence",
             );
-          '
+          NODE
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
