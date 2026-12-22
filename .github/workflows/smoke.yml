@@ -29,16 +29,15 @@ jobs:
       - name: Validate receipt files
         env:
           CURRENT_RUN_ID: ${{ github.run_id }}
-          CURRENT_JOB: ${{ github.job }}
+          RECEIPT_PATH: ${{ steps.receipt.outputs.receipt-path }}
+          JSON_PATH: ${{ steps.receipt.outputs.json-path }}
         run: |
           node -e '
             const assert = require("node:assert/strict");
             const fs = require("node:fs");
-            const markdown = "CHANGE-RECEIPT.md";
-            const jsonPath = "CHANGE-RECEIPT.json";
-            assert.ok(fs.statSync(markdown).isFile(), `${markdown} must exist`);
-            assert.ok(fs.statSync(jsonPath).isFile(), `${jsonPath} must exist`);
-            const receipt = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+            assert.ok(fs.statSync(process.env.RECEIPT_PATH).isFile(), "Markdown receipt must exist");
+            assert.ok(fs.statSync(process.env.JSON_PATH).isFile(), "JSON receipt must exist");
+            const receipt = JSON.parse(fs.readFileSync(process.env.JSON_PATH, "utf8"));
             assert.equal(receipt.schema_version, 1);
             assert.equal(typeof receipt.source?.repository, "string");
             assert.equal(typeof receipt.change?.commit_sha, "string");
@@ -51,6 +50,12 @@ jobs:
             assert.ok(Array.isArray(receipt.coverage.sources));
             assert.ok(Array.isArray(receipt.coverage.limitations));
             assert.ok(receipt.summary.policy === null || Array.isArray(receipt.summary.policy.required));
+            assert.ok(
+              !receipt.coverage.limitations.some((limitation) =>
+                limitation.includes("receipt job's own check run"),
+              ),
+              "the smoke job's own check run must be identifiable for exclusion",
+            );
             assert.ok(
               !receipt.evidence.some(
                 (item) =>

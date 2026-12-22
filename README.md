@@ -10,9 +10,10 @@ from the tested merge commit when GitHub provides a verifiable merge ref.
 
 Use separate jobs: run pull request code with read-only permissions, then run
 ChangeReceipt in a job that does not check out or execute that code. This example
-uses the immutable action commit `d36a8fe578b07d79f9c845d7a475dce93c44e0a9`;
-review the action code and change the reference to the full commit SHA you choose
-before adopting it. Replace `node --test` with your repository's test command.
+uses the immutable action commit `139ac676563165618dc247ba82afed4898f80e58`,
+which includes the Node 24 runtime update. Review the action code and use a
+reviewed full commit SHA when adopting it. Replace `node --test` with your
+repository's test command.
 
 ```yaml
 name: Test and receipt
@@ -32,10 +33,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 20
+          node-version: 24
       - run: node --test
 
   receipt:
@@ -50,12 +51,12 @@ jobs:
       issues: write
     steps:
       - id: receipt
-        uses: Cr7-2006/ChangeReceipt@d36a8fe578b07d79f9c845d7a475dce93c44e0a9
+        uses: Cr7-2006/ChangeReceipt@139ac676563165618dc247ba82afed4898f80e58
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           required-checks: test
           fail-on-policy: "false"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: change-receipt
@@ -96,6 +97,8 @@ underscore aliases for compatibility.
 Outputs are `receipt-path`, `json-path`, `receipt-status`, and `policy-status`.
 Set `comment: "false"` to produce receipt files without attempting a PR comment.
 Upload both receipt files as artifacts if they need to be retained or downloaded.
+The action and examples target Node.js 24; self-hosted runners must support the
+Node 24 action runtime.
 
 ## Evidence, coverage, and required checks
 
@@ -110,8 +113,10 @@ identify their own exact `sha` and `commit_role`.
 
 Required checks target the merge SHA in the base repository when that merge SHA is
 available. Otherwise, they target the head SHA in the PR head repository. Policy
-matches names case-insensitively, but only evidence from the exact target repository
-and SHA counts. Each required item is reported as `passed`, `failed`, `pending`,
+matches check/status names case-insensitively, but only evidence from the exact
+target repository and SHA counts. Matching is by name; ChangeReceipt does not
+validate a trusted check-app identity or prove which actor produced a status.
+Each required item is reported as `passed`, `failed`, `pending`,
 `skipped`, `neutral`, or `missing`. Policy is informational by default;
 `fail-on-policy: "true"` makes a non-passing or incomplete policy fail the action
 after it has written the receipt files.
@@ -144,7 +149,7 @@ Sample outputs, including a versioned JSON example, are in
 
 ## Develop and test
 
-Requires Node.js 20 or newer. No third-party dependencies are required.
+Requires Node.js 24 or newer. No third-party dependencies are required.
 
 ```sh
 node --test

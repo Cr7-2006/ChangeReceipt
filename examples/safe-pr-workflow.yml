@@ -31,7 +31,7 @@ jobs:
       issues: write
     steps:
       - id: receipt
-        uses: Cr7-2006/ChangeReceipt@d36a8fe578b07d79f9c845d7a475dce93c44e0a9
+        uses: Cr7-2006/ChangeReceipt@139ac676563165618dc247ba82afed4898f80e58
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           required-checks: test

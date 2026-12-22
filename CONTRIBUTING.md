@@ -1,6 +1,6 @@
 # Contributing
 
-ChangeReceipt is a dependency-free Node.js 20 GitHub Action.
+ChangeReceipt is a dependency-free Node.js 24 GitHub Action.
 
 ## Local development
 
