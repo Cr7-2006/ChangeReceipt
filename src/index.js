@@ -276,7 +276,7 @@ function buildReceipt({
       policy: null,
     },
     evidence,
-    coverage: { limitations: [] },
+    coverage: { complete: true, limitations: [] },
     attestation: null,
   });
 }

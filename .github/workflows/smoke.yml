@@ -16,20 +16,55 @@ jobs:
       contents: read
       statuses: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 20
+          node-version: 24
       - run: node --test
       - id: receipt
         uses: ./
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           comment: "false"
-      - uses: actions/upload-artifact@v4
+      - name: Validate receipt files
+        env:
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          CURRENT_JOB: ${{ github.job }}
+        run: |
+          node -e '
+            const assert = require("node:assert/strict");
+            const fs = require("node:fs");
+            const markdown = "CHANGE-RECEIPT.md";
+            const jsonPath = "CHANGE-RECEIPT.json";
+            assert.ok(fs.statSync(markdown).isFile(), `${markdown} must exist`);
+            assert.ok(fs.statSync(jsonPath).isFile(), `${jsonPath} must exist`);
+            const receipt = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+            assert.equal(receipt.schema_version, 1);
+            assert.equal(typeof receipt.source?.repository, "string");
+            assert.equal(typeof receipt.change?.commit_sha, "string");
+            assert.equal(receipt.workflow?.run_id, process.env.CURRENT_RUN_ID);
+            assert.equal(typeof receipt.workflow?.run_attempt, "number");
+            assert.equal(typeof receipt.summary?.status, "string");
+            assert.equal(typeof receipt.summary?.counts?.passed, "number");
+            assert.ok(Array.isArray(receipt.evidence));
+            assert.equal(typeof receipt.coverage?.complete, "boolean");
+            assert.ok(Array.isArray(receipt.coverage.sources));
+            assert.ok(Array.isArray(receipt.coverage.limitations));
+            assert.ok(receipt.summary.policy === null || Array.isArray(receipt.summary.policy.required));
+            assert.ok(
+              !receipt.evidence.some(
+                (item) =>
+                  item.source === "check_run" &&
+                  item.workflow_run_id === process.env.CURRENT_RUN_ID,
+              ),
+              "the smoke job's own check run must not appear as evidence",
+            );
+          '
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: change-receipt-smoke
           path: |
             ${{ steps.receipt.outputs.receipt-path }}
             ${{ steps.receipt.outputs.json-path }}
+          if-no-files-found: error

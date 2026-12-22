@@ -41,7 +41,11 @@
           "name": "test",
           "outcome": "passed"
         }
-      ]
+      ],
+      "target": {
+        "sha": "def456def456def456def456def456def456def0",
+        "repository": "example/service"
+      }
     }
   },
   "evidence": [
@@ -77,6 +81,7 @@
     }
   ],
   "coverage": {
+    "complete": true,
     "sources": [
       "check_runs",
       "commit_statuses"

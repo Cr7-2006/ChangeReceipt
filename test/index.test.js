@@ -195,6 +195,7 @@ test("builds a Markdown receipt with source links and stable marker", () => {
   assert.match(receipt, /https:\/\/github.com\/example\/project\/actions\/runs\/1/);
   assert.match(receipt, /1234567890ab/);
   assert.match(receipt, /2025-01-02T03:04:05\.000Z/);
+  assert.match(receipt, /\*\*Coverage complete:\*\* yes/);
 });
 
 test("escapes Markdown-sensitive and multiline check names", () => {
@@ -214,6 +215,26 @@ test("escapes Markdown-sensitive and multiline check names", () => {
   assert.match(receipt, /&lt;script&gt;/);
   assert.doesNotMatch(receipt, /test \[main\]<script>/);
   assert.doesNotMatch(receipt, /test \[main\]\n<script>/);
+});
+
+test("sample receipts match versioned coverage and policy metadata", async () => {
+  for (const name of ["success", "failure"]) {
+    const json = JSON.parse(
+      await fs.readFile(path.join(__dirname, "..", "examples", "receipts", `${name}.json`), "utf8"),
+    );
+    const markdown = await fs.readFile(
+      path.join(__dirname, "..", "examples", "receipts", `${name}.md`),
+      "utf8",
+    );
+    assert.equal(json.schema_version, 1);
+    assert.equal(json.coverage.complete, true);
+    assert.deepEqual(json.summary.policy.target, {
+      sha: json.change.pull_request.merge_sha,
+      repository: json.source.repository,
+    });
+    assert.match(markdown, /\*\*Coverage complete:\*\* yes/);
+    assert.match(markdown, new RegExp(`Policy target: ${json.source.repository} @ \`${json.change.pull_request.merge_sha}\``));
+  }
 });
 
 test("writes the receipt and creates one pull request comment", async () => {

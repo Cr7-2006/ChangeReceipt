@@ -31,5 +31,5 @@ outputs:
   policy-status:
     description: Required-check policy result, or not-configured.
 runs:
-  using: node20
+  using: node24
   main: src/index.js
