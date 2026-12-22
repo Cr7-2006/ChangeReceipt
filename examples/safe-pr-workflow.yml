@@ -1,0 +1,46 @@
+name: Test and receipt
+
+on:
+  pull_request:
+
+concurrency:
+  group: change-receipt-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 24
+      - run: node --test
+
+  receipt:
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+      pull-requests: read
+      statuses: read
+      issues: write
+    steps:
+      - id: receipt
+        uses: Cr7-2006/ChangeReceipt@139ac676563165618dc247ba82afed4898f80e58
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          required-checks: test
+          fail-on-policy: "false"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: change-receipt
+          path: |
+            ${{ steps.receipt.outputs.receipt-path }}
+            ${{ steps.receipt.outputs.json-path }}
+          if-no-files-found: error

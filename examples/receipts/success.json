@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-01-15T12:30:00.000Z",
+  "source": {
+    "repository": "example/service",
+    "repository_url": "https://github.com/example/service",
+    "commit_url": "https://github.com/example/service/commit/abc123abc123abc123abc123abc123abc123abcd",
+    "head_repository": "contributor/service",
+    "head_commit_url": "https://github.com/contributor/service/commit/abc123abc123abc123abc123abc123abc123abcd",
+    "merge_commit_url": "https://github.com/example/service/commit/def456def456def456def456def456def456def0"
+  },
+  "change": {
+    "commit_sha": "abc123abc123abc123abc123abc123abc123abcd",
+    "pull_request": {
+      "number": 42,
+      "head_sha": "abc123abc123abc123abc123abc123abc123abcd",
+      "merge_sha": "def456def456def456def456def456def456def0",
+      "source_repository": "contributor/service"
+    }
+  },
+  "workflow": {
+    "id": 11,
+    "run_id": "200",
+    "run_attempt": 1,
+    "url": "https://github.com/example/service/actions/runs/200"
+  },
+  "summary": {
+    "status": "Verified",
+    "counts": {
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "neutral": 0,
+      "missing": 0,
+      "pending": 0
+    },
+    "policy": {
+      "status": "passed",
+      "required": [
+        {
+          "name": "test",
+          "outcome": "passed"
+        }
+      ],
+      "target": {
+        "sha": "def456def456def456def456def456def456def0",
+        "repository": "example/service"
+      }
+    }
+  },
+  "evidence": [
+    {
+      "id": "9001",
+      "source": "check_run",
+      "repository": "example/service",
+      "name": "test",
+      "sha": "def456def456def456def456def456def456def0",
+      "commit_role": "pull_request_merge",
+      "outcome": "passed",
+      "raw_outcome": "success",
+      "url": "https://github.com/example/service/actions/runs/200/job/9001",
+      "created_at": "2026-01-15T12:20:00.000Z",
+      "updated_at": "2026-01-15T12:25:00.000Z",
+      "started_at": "2026-01-15T12:20:00.000Z",
+      "completed_at": "2026-01-15T12:25:00.000Z",
+      "workflow_run_id": "200"
+    },
+    {
+      "id": "8001",
+      "source": "commit_status",
+      "repository": "example/service",
+      "name": "external-ci",
+      "sha": "def456def456def456def456def456def456def0",
+      "commit_role": "pull_request_merge",
+      "outcome": "passed",
+      "raw_outcome": "success",
+      "url": "https://ci.example.test/build/8001",
+      "created_at": "2026-01-15T12:26:00.000Z",
+      "updated_at": "2026-01-15T12:27:00.000Z",
+      "workflow_run_id": null
+    }
+  ],
+  "coverage": {
+    "complete": true,
+    "sources": [
+      "check_runs",
+      "commit_statuses"
+    ],
+    "limitations": []
+  },
+  "attestation": null
+}

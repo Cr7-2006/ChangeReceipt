@@ -9,9 +9,27 @@ inputs:
     description: Update a receipt comment on pull requests.
     required: false
     default: "true"
+  required-checks:
+    description: Optional comma-separated names of checks required by policy.
+    required: false
+    default: ""
+  fail-on-policy:
+    description: Fail the action after writing receipts when configured policy does not pass.
+    required: false
+    default: "false"
+  attestation-url:
+    description: Optional URL to an independently verifiable external attestation.
+    required: false
+    default: ""
 outputs:
   receipt-path:
     description: Path to the generated Markdown receipt.
+  json-path:
+    description: Path to the versioned JSON evidence record.
+  receipt-status:
+    description: Overall evidence status (verified, failed, pending, inconclusive, or no-evidence).
+  policy-status:
+    description: Required-check policy result, or not-configured.
 runs:
-  using: node20
+  using: node24
   main: src/index.js
