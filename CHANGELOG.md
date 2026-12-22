@@ -3,8 +3,11 @@
 ## Unreleased
 
 - Accept the GitHub runner's hyphenated `INPUT_GITHUB-TOKEN` input name.
-- Collect check runs and classic commit statuses for PR head and merge commits.
-- Exclude the current receipt job, report evidence coverage, and tolerate read-only
-  fork/Dependabot comment permissions while preserving receipt artifacts.
-- Add versioned JSON receipts, optional required-check policy, bounded API retries,
-  and safe integration documentation.
+- Read hyphenated action inputs first, with legacy underscore aliases.
+- Record PR head and tested merge SHAs separately and scope required-check policy
+  to the exact target repository and commit.
+- Collect check runs and classic commit statuses, exclude the current receipt job,
+  report incomplete coverage, and preserve receipt files when fork comment writes
+  are denied.
+- Add versioned JSON receipts, optional fail-on-policy behavior, and documentation
+  for least-privilege integration, forks, and external attestation limitations.
