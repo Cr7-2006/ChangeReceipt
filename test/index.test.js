@@ -29,7 +29,9 @@ function apiFetch({
   statuses = [],
   comments = [],
   commentWriteStatus = 201,
-  jobs = [],
+  acceptCommentBeforeError = false,
+  jobs = [{ name: "receipt", check_run_url: "https://api.github.com/repos/example/project/check-runs/900" }],
+  pullRequestHeadSha = "pr-head",
   runData = { workflow_id: 7, run_attempt: 1 },
   onRequest = () => {},
 } = {}) {
@@ -41,6 +43,9 @@ function apiFetch({
       return Response.json({ jobs });
     }
     if (/\/actions\/runs\/\d+$/.test(pathname)) return Response.json(runData);
+    if (/\/pulls\/\d+$/.test(pathname)) {
+      return Response.json({ head: { sha: pullRequestHeadSha } });
+    }
     if (pathname.endsWith("/check-runs")) {
       const page = Number(parsedUrl.searchParams.get("page") || 1);
       return Response.json({
@@ -54,6 +59,13 @@ function apiFetch({
       return Response.json(comments);
     }
     if (pathname.endsWith("/comments") && options.method === "POST") {
+      if (commentWriteStatus < 400 || acceptCommentBeforeError) {
+        comments.push({
+          id: 99,
+          body: JSON.parse(options.body).body,
+          user: { type: "Bot", login: "github-actions[bot]" },
+        });
+      }
       return Response.json({ id: 99 }, { status: commentWriteStatus });
     }
     if (/\/comments\/\d+$/.test(pathname) && options.method === "PATCH") {
@@ -61,6 +73,31 @@ function apiFetch({
     }
     throw new Error(`Unexpected request: ${options.method || "GET"} ${url}`);
   };
+}
+
+function runActionEntryPoint(env) {
+  const child = spawn(process.execPath, ["src/index.js"], {
+    cwd: path.join(__dirname, ".."),
+    env: { PATH: process.env.PATH, ...env },
+  });
+  return new Promise((resolve, reject) => {
+    let stdout = "";
+    let stderr = "";
+    const timeout = setTimeout(() => {
+      child.kill();
+      reject(new Error("Action entry point exceeded the integration-test timeout"));
+    }, 15000);
+    child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
+    child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+    child.on("error", (error) => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+    child.on("close", (status) => {
+      clearTimeout(timeout);
+      resolve({ status, stdout, stderr });
+    });
+  });
 }
 
 test("classifies passing, skipped, and unfinished checks", () => {
@@ -118,6 +155,31 @@ test("required-check policy reports missing, pending, skipped, and failed checks
   );
 });
 
+test("required-check policy only accepts evidence for its exact commit and repository", () => {
+  const evidence = [
+    { name: "test", outcome: "passed", sha: "pr-head", repository: "contributor/project" },
+    { name: "test", outcome: "failed", sha: "merge-sha", repository: "example/project" },
+  ];
+  assert.deepEqual(
+    evaluatePolicy(["test"], evidence, {
+      sha: "merge-sha",
+      repository: "example/project",
+    }),
+    {
+      status: "failed",
+      required: [{ name: "test", outcome: "failed" }],
+      target: { sha: "merge-sha", repository: "example/project" },
+    },
+  );
+  assert.equal(
+    evaluatePolicy(["test"], evidence, {
+      sha: "unavailable-sha",
+      repository: "example/project",
+    }).required[0].outcome,
+    "missing",
+  );
+});
+
 test("builds a Markdown receipt with source links and stable marker", () => {
   const receipt = buildReceipt({
     repo: "example/project",
@@ -160,11 +222,12 @@ test("writes the receipt and creates one pull request comment", async () => {
   const outputPath = path.join(workspace, "output");
   await fs.writeFile(
     eventPath,
-    JSON.stringify({ pull_request: { number: 12, head: { sha: "1234567890abcdef" } } }),
+    JSON.stringify({ pull_request: { number: 12, head: { sha: "pr-head" } } }),
   );
   const requests = [];
   const fetchImpl = apiFetch({
     checks: [{ id: 10, name: "tests", status: "completed", conclusion: "success" }],
+    pullRequestHeadSha: "pr-head",
     onRequest: ({ url, options }) => requests.push({ url: String(url), options }),
   });
 
@@ -175,9 +238,11 @@ test("writes the receipt and creates one pull request comment", async () => {
         INPUT_GITHUB_TOKEN: "test-token",
         INPUT_COMMENT: "true",
         GITHUB_REPOSITORY: "example/project",
-        GITHUB_SHA: "1234567890abcdef",
+        GITHUB_SHA: "merge-sha",
         GITHUB_RUN_ID: "42",
+        GITHUB_JOB: "receipt",
         GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_REF: "refs/pull/12/merge",
         GITHUB_SERVER_URL: "https://github.com",
         GITHUB_API_URL: "https://api.github.com",
         GITHUB_WORKSPACE: workspace,
@@ -247,6 +312,9 @@ test("uses the pull request head SHA instead of the synthetic merge SHA", async 
         GITHUB_REPOSITORY: "example/project",
         GITHUB_SHA: "merge-sha",
         GITHUB_RUN_ID: "42",
+        GITHUB_JOB: "receipt",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_REF: "refs/pull/12/merge",
         GITHUB_WORKSPACE: workspace,
         GITHUB_EVENT_PATH: eventPath,
       },
@@ -261,6 +329,97 @@ test("uses the pull request head SHA instead of the synthetic merge SHA", async 
     const receipt = JSON.parse(await fs.readFile(path.join(workspace, "CHANGE-RECEIPT.json"), "utf8"));
     assert.equal(receipt.change.pull_request.head_sha, "head1234567890abcdef");
     assert.equal(receipt.change.pull_request.merge_sha, "merge-sha");
+  } finally {
+    await fs.rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("same-named head checks cannot satisfy policy for the merge SHA", async () => {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "changereceipt-policy-sha-"));
+  const eventPath = path.join(workspace, "event.json");
+  await fs.writeFile(
+    eventPath,
+    JSON.stringify({
+      pull_request: {
+        number: 12,
+        head: { sha: "head-sha", repo: { full_name: "example/project" } },
+      },
+    }),
+  );
+  const fallback = apiFetch();
+  try {
+    await run({
+      env: {
+        INPUT_GITHUB_TOKEN: "test-token",
+        "INPUT_REQUIRED-CHECKS": "test",
+        INPUT_COMMENT: "false",
+        GITHUB_REPOSITORY: "example/project",
+        GITHUB_SHA: "merge-sha",
+        GITHUB_RUN_ID: "42",
+        GITHUB_JOB: "receipt",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_REF: "refs/pull/12/merge",
+        GITHUB_WORKSPACE: workspace,
+        GITHUB_EVENT_PATH: eventPath,
+      },
+      fetchImpl: async (url, options) => {
+        const value = String(url);
+        if (value.includes("/commits/head-sha/check-runs")) {
+          return Response.json({
+            check_runs: [{ id: 1, name: "test", status: "completed", conclusion: "success" }],
+          });
+        }
+        return fallback(url, options);
+      },
+    });
+    const receipt = JSON.parse(await fs.readFile(path.join(workspace, "CHANGE-RECEIPT.json"), "utf8"));
+    assert.equal(receipt.evidence.some((item) => item.name === "test" && item.sha === "head-sha"), true);
+    assert.deepEqual(receipt.summary.policy.target, {
+      sha: "merge-sha",
+      repository: "example/project",
+    });
+    assert.equal(receipt.summary.policy.required[0].outcome, "missing");
+    assert.equal(receipt.summary.status, "Inconclusive");
+    assert.equal(receipt.coverage.limitations.some((item) => /invalid/.test(item)), false);
+  } finally {
+    await fs.rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("does not label GITHUB_SHA as a merge without the pull_request merge ref", async () => {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "changereceipt-no-merge-ref-"));
+  const eventPath = path.join(workspace, "event.json");
+  const queriedPaths = [];
+  await fs.writeFile(
+    eventPath,
+    JSON.stringify({
+      pull_request: {
+        number: 12,
+        head: { sha: "head-sha", repo: { full_name: "example/project" } },
+      },
+    }),
+  );
+  try {
+    await run({
+      env: {
+        INPUT_GITHUB_TOKEN: "test-token",
+        INPUT_COMMENT: "false",
+        GITHUB_REPOSITORY: "example/project",
+        GITHUB_SHA: "base-sha",
+        GITHUB_RUN_ID: "42",
+        GITHUB_JOB: "receipt",
+        GITHUB_EVENT_NAME: "pull_request_target",
+        GITHUB_REF: "refs/heads/main",
+        GITHUB_WORKSPACE: workspace,
+        GITHUB_EVENT_PATH: eventPath,
+      },
+      fetchImpl: apiFetch({ onRequest: ({ url }) => queriedPaths.push(url.pathname) }),
+    });
+    const receipt = JSON.parse(await fs.readFile(path.join(workspace, "CHANGE-RECEIPT.json"), "utf8"));
+    assert.equal(receipt.change.pull_request.merge_sha, null);
+    assert.equal(queriedPaths.some((pathname) => pathname.includes("/commits/base-sha/")), false);
+    assert.equal(receipt.coverage.complete, false);
+    assert.match(receipt.markdown || await fs.readFile(path.join(workspace, "CHANGE-RECEIPT.md"), "utf8"), /merge SHA was unavailable/);
   } finally {
     await fs.rm(workspace, { recursive: true, force: true });
   }
@@ -283,6 +442,7 @@ test("collects classic commit statuses and paginates check runs", async () => {
         GITHUB_REPOSITORY: "example/project",
         GITHUB_SHA: "commit-sha",
         GITHUB_RUN_ID: "42",
+        GITHUB_JOB: "receipt",
         GITHUB_WORKSPACE: workspace,
       },
       fetchImpl: apiFetch({
@@ -325,6 +485,7 @@ test("retries transient API errors a bounded number of times", async () => {
         GITHUB_REPOSITORY: "example/project",
         GITHUB_SHA: "commit-sha",
         GITHUB_RUN_ID: "42",
+        GITHUB_JOB: "receipt",
         GITHUB_WORKSPACE: workspace,
       },
       fetchImpl: async (url, options) => {
@@ -355,6 +516,7 @@ test("uses latest check-run attempts and latest classic status per context", asy
         GITHUB_REPOSITORY: "example/project",
         GITHUB_SHA: "commit-sha",
         GITHUB_RUN_ID: "42",
+        GITHUB_JOB: "receipt",
         GITHUB_WORKSPACE: workspace,
       },
       fetchImpl: apiFetch({
@@ -424,11 +586,13 @@ test("continues generating receipt files when fork PR comment writes are denied"
         GITHUB_REPOSITORY: "example/project",
         GITHUB_SHA: "merge-sha",
         GITHUB_RUN_ID: "42",
+        GITHUB_JOB: "receipt",
         GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_REF: "refs/pull/12/merge",
         GITHUB_WORKSPACE: workspace,
         GITHUB_EVENT_PATH: eventPath,
       },
-      fetchImpl: apiFetch({ commentWriteStatus: 403 }),
+      fetchImpl: apiFetch({ commentWriteStatus: 403, pullRequestHeadSha: "pr-head" }),
     });
 
     assert.match(await fs.readFile(path.join(workspace, "CHANGE-RECEIPT.md"), "utf8"), /No evidence/);
@@ -465,6 +629,9 @@ test("generates artifacts when a fork PR head is not readable from the base toke
         GITHUB_REPOSITORY: "example/project",
         GITHUB_SHA: "merge-sha",
         GITHUB_RUN_ID: "42",
+        GITHUB_JOB: "receipt",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_REF: "refs/pull/12/merge",
         GITHUB_WORKSPACE: workspace,
         GITHUB_EVENT_PATH: eventPath,
       },
@@ -478,7 +645,9 @@ test("generates artifacts when a fork PR head is not readable from the base toke
     const receipt = JSON.parse(await fs.readFile(path.join(workspace, "CHANGE-RECEIPT.json"), "utf8"));
     assert.equal(receipt.change.pull_request.source_repository, "contributor/project");
     assert.equal(receipt.evidence.some((item) => item.sha === "merge-sha"), true);
-    assert.equal(receipt.coverage.limitations.length, 3);
+    assert.equal(receipt.coverage.complete, false);
+    assert.equal(receipt.summary.status, "Inconclusive");
+    assert.equal(receipt.coverage.limitations.length, 2);
   } finally {
     await fs.rm(workspace, { recursive: true, force: true });
   }
@@ -501,11 +670,14 @@ test("updates only a prior receipt authored by github-actions[bot]", async () =>
         GITHUB_REPOSITORY: "example/project",
         GITHUB_SHA: "merge-sha",
         GITHUB_RUN_ID: "42",
+        GITHUB_JOB: "receipt",
         GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_REF: "refs/pull/12/merge",
         GITHUB_WORKSPACE: workspace,
         GITHUB_EVENT_PATH: eventPath,
       },
       fetchImpl: apiFetch({
+        pullRequestHeadSha: "pr-head",
         comments: [
           { id: 1, body: "<!-- changereceipt -->", user: { type: "User", login: "maintainer" } },
           { id: 2, body: "<!-- changereceipt -->", user: { type: "Bot", login: "github-actions[bot]" } },
@@ -517,6 +689,82 @@ test("updates only a prior receipt authored by github-actions[bot]", async () =>
     });
     assert.deepEqual(methods, ["GET:/repos/example/project/issues/12/comments", "PATCH:/repos/example/project/issues/12/comments/2"]);
   } finally {
+    await fs.rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("reconciles an uncertain comment POST before retrying to avoid duplicates", async () => {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "changereceipt-comment-retry-"));
+  const eventPath = path.join(workspace, "event.json");
+  const methods = [];
+  await fs.writeFile(
+    eventPath,
+    JSON.stringify({ pull_request: { number: 12, head: { sha: "pr-head" } } }),
+  );
+  try {
+    await run({
+      env: {
+        INPUT_GITHUB_TOKEN: "test-token",
+        INPUT_COMMENT: "true",
+        GITHUB_REPOSITORY: "example/project",
+        GITHUB_SHA: "merge-sha",
+        GITHUB_RUN_ID: "42",
+        GITHUB_JOB: "receipt",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_REF: "refs/pull/12/merge",
+        GITHUB_WORKSPACE: workspace,
+        GITHUB_EVENT_PATH: eventPath,
+      },
+      fetchImpl: apiFetch({
+        pullRequestHeadSha: "pr-head",
+        commentWriteStatus: 503,
+        acceptCommentBeforeError: true,
+        onRequest: ({ url, options }) => {
+          if (url.pathname.includes("/comments")) methods.push(options.method);
+        },
+      }),
+    });
+    assert.deepEqual(methods, ["GET", "POST", "GET", "PATCH"]);
+  } finally {
+    await fs.rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("does not let a stale run overwrite a receipt for a newer PR head", async () => {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "changereceipt-stale-pr-"));
+  const eventPath = path.join(workspace, "event.json");
+  const requests = [];
+  const warnings = [];
+  await fs.writeFile(
+    eventPath,
+    JSON.stringify({ pull_request: { number: 12, head: { sha: "old-head" } } }),
+  );
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(message);
+  try {
+    await run({
+      env: {
+        INPUT_GITHUB_TOKEN: "test-token",
+        INPUT_COMMENT: "true",
+        GITHUB_REPOSITORY: "example/project",
+        GITHUB_SHA: "old-merge",
+        GITHUB_RUN_ID: "42",
+        GITHUB_JOB: "receipt",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_REF: "refs/pull/12/merge",
+        GITHUB_WORKSPACE: workspace,
+        GITHUB_EVENT_PATH: eventPath,
+      },
+      fetchImpl: apiFetch({
+        pullRequestHeadSha: "new-head",
+        onRequest: ({ url, options }) => requests.push(`${options.method || "GET"} ${url.pathname}`),
+      }),
+    });
+    assert.equal(requests.some((request) => request.includes("/comments")), false);
+    assert.match(warnings.join("\n"), /head changed/);
+    assert.equal(await fs.stat(path.join(workspace, "CHANGE-RECEIPT.json")).then(() => true), true);
+  } finally {
+    console.warn = originalWarn;
     await fs.rm(workspace, { recursive: true, force: true });
   }
 });
@@ -556,6 +804,8 @@ test("executes the action entry point with the real GitHub runner input contract
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "changereceipt-runner-"));
   const eventPath = path.join(workspace, "event.json");
   const outputPath = path.join(workspace, "github-output");
+  const missingWorkspace = await fs.mkdtemp(path.join(os.tmpdir(), "changereceipt-runner-policy-"));
+  const missingEventPath = path.join(missingWorkspace, "event.json");
   const seenAuthorization = [];
   const seenPaths = [];
   const server = http.createServer((request, response) => {
@@ -592,46 +842,32 @@ test("executes the action entry point with the real GitHub runner input contract
   });
 
   await fs.writeFile(eventPath, JSON.stringify({}));
+  await fs.writeFile(missingEventPath, JSON.stringify({}));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address();
 
   try {
-    const child = spawn(process.execPath, ["src/index.js"], {
-      cwd: path.join(__dirname, ".."),
-      env: {
-        PATH: process.env.PATH,
-        "INPUT_GITHUB-TOKEN": "runner-contract-token",
-        INPUT_COMMENT: "false",
-        GITHUB_REPOSITORY: "example/project",
-        GITHUB_SHA: "commit-sha",
-        GITHUB_RUN_ID: "99",
-        GITHUB_RUN_ATTEMPT: "2",
-        GITHUB_JOB: "receipt",
-        GITHUB_EVENT_NAME: "push",
-        GITHUB_EVENT_PATH: eventPath,
-        GITHUB_WORKSPACE: workspace,
-        GITHUB_OUTPUT: outputPath,
-        GITHUB_API_URL: `http://127.0.0.1:${port}`,
-        GITHUB_SERVER_URL: "https://github.com",
-      },
-    });
-    const result = await new Promise((resolve, reject) => {
-      let stdout = "";
-      let stderr = "";
-      const timeout = setTimeout(() => {
-        child.kill();
-        reject(new Error("Action entry point exceeded the integration-test timeout"));
-      }, 15000);
-      child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
-      child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
-      child.on("error", (error) => {
-        clearTimeout(timeout);
-        reject(error);
-      });
-      child.on("close", (status) => {
-        clearTimeout(timeout);
-        resolve({ status, stdout, stderr });
-      });
+    const runnerEnv = {
+      PATH: process.env.PATH,
+      "INPUT_GITHUB-TOKEN": "runner-contract-token",
+      "INPUT_REQUIRED-CHECKS": "tests",
+      "INPUT_FAIL-ON-POLICY": "true",
+      "INPUT_ATTESTATION-URL": "https://attest.example.test/statement/1",
+      INPUT_COMMENT: "false",
+      GITHUB_REPOSITORY: "example/project",
+      GITHUB_SHA: "commit-sha",
+      GITHUB_RUN_ID: "99",
+      GITHUB_RUN_ATTEMPT: "2",
+      GITHUB_JOB: "receipt",
+      GITHUB_EVENT_NAME: "push",
+      GITHUB_API_URL: `http://127.0.0.1:${port}`,
+      GITHUB_SERVER_URL: "https://github.com",
+    };
+    const result = await runActionEntryPoint({
+      ...runnerEnv,
+      GITHUB_EVENT_PATH: eventPath,
+      GITHUB_WORKSPACE: workspace,
+      GITHUB_OUTPUT: outputPath,
     });
     assert.equal(
       result.status,
@@ -644,9 +880,28 @@ test("executes the action entry point with the real GitHub runner input contract
     assert.equal(receipt.workflow.id, 55);
     assert.equal(receipt.workflow.run_attempt, 2);
     assert.deepEqual(receipt.evidence.map((item) => item.id), ["901", "200"]);
+    assert.equal(receipt.summary.policy.status, "passed");
+    assert.equal(receipt.summary.policy.target.sha, "commit-sha");
+    assert.equal(receipt.attestation.url, "https://attest.example.test/statement/1");
     assert.match(await fs.readFile(outputPath, "utf8"), /json-path<</);
+
+    const missingPolicyResult = await runActionEntryPoint({
+      ...runnerEnv,
+      "INPUT_REQUIRED-CHECKS": "security",
+      GITHUB_EVENT_PATH: missingEventPath,
+      GITHUB_WORKSPACE: missingWorkspace,
+      GITHUB_OUTPUT: path.join(missingWorkspace, "github-output"),
+    });
+    assert.equal(missingPolicyResult.status, 1, missingPolicyResult.stderr);
+    assert.match(missingPolicyResult.stderr, /security: missing/);
+    const missingPolicyReceipt = JSON.parse(
+      await fs.readFile(path.join(missingWorkspace, "CHANGE-RECEIPT.json"), "utf8"),
+    );
+    assert.equal(missingPolicyReceipt.summary.policy.status, "incomplete");
+    assert.equal(missingPolicyReceipt.summary.policy.required[0].outcome, "missing");
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(workspace, { recursive: true, force: true });
+    await fs.rm(missingWorkspace, { recursive: true, force: true });
   }
 });

@@ -3,6 +3,10 @@ name: Test and receipt
 on:
   pull_request:
 
+concurrency:
+  group: change-receipt-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -22,6 +26,7 @@ jobs:
     permissions:
       actions: read
       checks: read
+      pull-requests: read
       statuses: read
       issues: write
     steps:

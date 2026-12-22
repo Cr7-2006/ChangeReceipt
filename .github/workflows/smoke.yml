@@ -1,0 +1,35 @@
+name: ChangeReceipt smoke test
+
+on:
+  pull_request:
+
+concurrency:
+  group: changereceipt-smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node --test
+      - id: receipt
+        uses: ./
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          comment: "false"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: change-receipt-smoke
+          path: |
+            ${{ steps.receipt.outputs.receipt-path }}
+            ${{ steps.receipt.outputs.json-path }}

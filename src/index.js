@@ -16,6 +16,19 @@ class GitHubApiError extends Error {
   }
 }
 
+class GitHubNetworkError extends Error {
+  constructor(method, pathname, reason = "network error") {
+    super(`GitHub API ${method} ${pathname} failed: ${reason}`);
+    this.name = "GitHubNetworkError";
+  }
+}
+
+function getInput(env, name) {
+  const runnerName = `INPUT_${name.toUpperCase()}`;
+  const legacyName = `INPUT_${name.replaceAll("-", "_").toUpperCase()}`;
+  return env[runnerName] ?? env[legacyName] ?? "";
+}
+
 function normalizeCheckOutcome(check) {
   if (check.status !== "completed") return "pending";
   if (check.conclusion === "success") return "passed";
@@ -32,7 +45,7 @@ function normalizeCommitStatus(state) {
   return "missing";
 }
 
-function summarizeEvidence(evidence) {
+function summarizeEvidence(evidence, { complete = true } = {}) {
   const counts = {
     passed: 0,
     failed: 0,
@@ -46,6 +59,7 @@ function summarizeEvidence(evidence) {
   let status = "No evidence";
   if (counts.failed > 0) status = "Failed";
   else if (counts.pending > 0) status = "Pending";
+  else if (counts.missing > 0 || !complete) status = "Inconclusive";
   else if (counts.passed > 0) status = "Verified";
   else if (counts.skipped > 0 || counts.neutral > 0 || counts.missing > 0) {
     status = "Inconclusive";
@@ -99,10 +113,15 @@ function markdownLink(label, value) {
   }
 }
 
-function evaluatePolicy(requiredChecks, evidence) {
+function evaluatePolicy(requiredChecks, evidence, target = {}) {
   if (requiredChecks.length === 0) return null;
+  const targetedEvidence = evidence.filter(
+    (item) =>
+      (!target.sha || item.sha === target.sha) &&
+      (!target.repository || item.repository === target.repository),
+  );
   const results = requiredChecks.map((name) => {
-    const matching = evidence.filter(
+    const matching = targetedEvidence.filter(
       (item) => item.name.trim().toLowerCase() === name.trim().toLowerCase(),
     );
     let outcome = "missing";
@@ -117,7 +136,13 @@ function evaluatePolicy(requiredChecks, evidence) {
   if (results.some((item) => item.outcome === "failed")) status = "failed";
   else if (results.some((item) => item.outcome === "pending")) status = "pending";
   else if (results.some((item) => item.outcome !== "passed")) status = "incomplete";
-  return { status, required: results };
+  return {
+    status,
+    required: results,
+    ...(target.sha || target.repository
+      ? { target: { sha: target.sha || null, repository: target.repository || null } }
+      : {}),
+  };
 }
 
 function makeMarkdown(receipt) {
@@ -134,6 +159,7 @@ function makeMarkdown(receipt) {
     `- **Workflow run:** ${markdownLink("View run", receipt.workflow.url)}`,
     `- **Run attempt:** ${receipt.workflow.run_attempt}`,
     `- **Generated:** ${receipt.generated_at}`,
+    `- **Coverage complete:** ${receipt.coverage.complete ? "yes" : "no"}`,
     `- **Evidence:** ${Object.entries(summary.counts).map(([key, count]) => `${count} ${key}`).join(", ")}`,
     "",
   ];
@@ -168,6 +194,12 @@ function makeMarkdown(receipt) {
 
   if (summary.policy) {
     lines.push("", "### Required checks", "");
+    if (summary.policy.target?.sha) {
+      lines.push(
+        `Policy target: ${escapeMarkdown(summary.policy.target.repository)} @ \`${escapeMarkdown(summary.policy.target.sha)}\``,
+        "",
+      );
+    }
     for (const item of summary.policy.required) {
       lines.push(`- **${item.outcome.toUpperCase()}** - ${escapeMarkdown(item.name)}`);
     }
@@ -312,10 +344,18 @@ function apiPath(url) {
   return new URL(url).pathname;
 }
 
+function isTransientApiError(error) {
+  return (
+    error instanceof GitHubNetworkError ||
+    (error instanceof GitHubApiError && (error.status === 429 || error.status >= 500))
+  );
+}
+
 function makeGitHubClient({ apiUrl, token, fetchImpl = fetch }) {
   async function request(method, url, body) {
     const pathname = apiPath(url);
-    for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
+    const maxRetries = method === "POST" ? 0 : MAX_RETRIES;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
       try {
@@ -332,7 +372,7 @@ function makeGitHubClient({ apiUrl, token, fetchImpl = fetch }) {
         });
         if (!response.ok) {
           const retryable = response.status === 429 || response.status >= 500;
-          if (retryable && attempt < MAX_RETRIES) {
+          if (retryable && attempt < maxRetries) {
             const retryAfter = Number(response.headers.get("retry-after")) * 1000;
             const delay =
               Number.isFinite(retryAfter) && retryAfter > 0
@@ -346,9 +386,11 @@ function makeGitHubClient({ apiUrl, token, fetchImpl = fetch }) {
         return await response.json();
       } catch (error) {
         if (error instanceof GitHubApiError) throw error;
-        if (attempt === MAX_RETRIES) {
-          const reason = error.name === "AbortError" ? "request timed out" : "network error";
-          throw new Error(`GitHub API ${method} ${pathname} failed: ${reason}`);
+        if (attempt === maxRetries) {
+          if (error.name === "AbortError") {
+            throw new GitHubNetworkError(method, pathname, "request timed out");
+          }
+          throw new GitHubNetworkError(method, pathname);
         }
         await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
       } finally {
@@ -384,7 +426,7 @@ function makeGitHubClient({ apiUrl, token, fetchImpl = fetch }) {
 }
 
 async function run({ env = process.env, fetchImpl = fetch } = {}) {
-  const token = env.INPUT_GITHUB_TOKEN || env["INPUT_GITHUB-TOKEN"];
+  const token = getInput(env, "github-token");
   const repo = env.GITHUB_REPOSITORY;
   let event = {};
   if (env.GITHUB_EVENT_PATH) {
@@ -408,14 +450,20 @@ async function run({ env = process.env, fetchImpl = fetch } = {}) {
   const limitations = [];
   const headSha = event.pull_request?.head?.sha || null;
   const headRepositoryCandidate = event.pull_request?.head?.repo?.full_name;
+  const validHeadRepository =
+    !!headRepositoryCandidate && /^[^/]+\/[^/]+$/.test(headRepositoryCandidate);
   const headRepository =
-    headRepositoryCandidate && /^[^/]+\/[^/]+$/.test(headRepositoryCandidate)
-      ? headRepositoryCandidate
-      : repo;
-  if (event.pull_request && headRepositoryCandidate && headRepository === repo) {
+    validHeadRepository ? headRepositoryCandidate : repo;
+  if (event.pull_request && headRepositoryCandidate && !validHeadRepository) {
     limitations.push("Pull request head repository name was invalid; using the base repository.");
   }
-  const mergeSha = event.pull_request ? env.GITHUB_SHA : null;
+  const pullRequestMergeRef = `refs/pull/${event.pull_request?.number}/merge`;
+  const mergeSha =
+    event.pull_request &&
+    env.GITHUB_EVENT_NAME === "pull_request" &&
+    env.GITHUB_REF === pullRequestMergeRef
+      ? env.GITHUB_SHA
+      : null;
   const commitTargets = [];
   if (event.pull_request) {
     if (headSha) {
@@ -427,7 +475,9 @@ async function run({ env = process.env, fetchImpl = fetch } = {}) {
     } else {
       limitations.push("Pull request head SHA was unavailable; head evidence was not queried.");
     }
-    if (mergeSha && mergeSha !== headSha) {
+    if (!mergeSha) {
+      limitations.push("Pull request merge SHA was unavailable; merge evidence was not queried.");
+    } else if (mergeSha !== headSha) {
       commitTargets.push({ sha: mergeSha, role: "pull_request_merge", repository: repo });
     }
   } else {
@@ -526,14 +576,24 @@ async function run({ env = process.env, fetchImpl = fetch } = {}) {
         ),
     );
   }
-  const summary = summarizeEvidence(evidence);
-  const requiredChecks = (env.INPUT_REQUIRED_CHECKS || "")
+  const requiredChecks = getInput(env, "required-checks")
     .split(",")
     .map((name) => name.trim())
     .filter(Boolean);
-  const policy = evaluatePolicy(requiredChecks, evidence);
-  const failOnPolicy = (env.INPUT_FAIL_ON_POLICY || "false").trim().toLowerCase() === "true";
-  const attestationUrl = env.INPUT_ATTESTATION_URL?.trim();
+  const policyTarget = event.pull_request
+    ? mergeSha
+      ? { sha: mergeSha, repository: repo }
+      : { sha: headSha, repository: headRepository }
+    : { sha, repository: repo };
+  const policy = evaluatePolicy(requiredChecks, evidence, policyTarget);
+  const summary = summarizeEvidence(evidence, {
+    complete: limitations.length === 0 && (!policy || policy.status === "passed"),
+  });
+  if (policy?.status === "failed") summary.status = "Failed";
+  else if (policy?.status === "pending") summary.status = "Pending";
+  else if (policy?.status === "incomplete") summary.status = "Inconclusive";
+  const failOnPolicy = getInput(env, "fail-on-policy").trim().toLowerCase() === "true";
+  const attestationUrl = getInput(env, "attestation-url").trim();
   const pr = event.pull_request
     ? {
         number: event.pull_request.number,
@@ -558,6 +618,7 @@ async function run({ env = process.env, fetchImpl = fetch } = {}) {
     summary: { ...summary, policy },
     evidence,
     coverage: {
+      complete: limitations.length === 0,
       sources: ["check_runs", "commit_statuses"],
       limitations,
     },
@@ -590,19 +651,49 @@ async function run({ env = process.env, fetchImpl = fetch } = {}) {
 
   if (commentEnabled && pullRequestNumber && env.GITHUB_EVENT_NAME === "pull_request") {
     const commentsUrl = `${apiUrl}/repos/${repoPath}/issues/${pullRequestNumber}/comments`;
+    const pullRequestUrl = `${apiUrl}/repos/${repoPath}/pulls/${pullRequestNumber}`;
     const body = `${receipt}\n_Updated automatically by [ChangeReceipt](${runUrl})._`;
     try {
-      const comments = await client.getAllPages(commentsUrl);
-      const existing = comments.find(
-        (comment) =>
-          comment.body?.includes(COMMENT_MARKER) &&
-          comment.user?.type === "Bot" &&
-          comment.user?.login === "github-actions[bot]",
-      );
-      if (existing) {
-        await client.patchJson(`${commentsUrl}/${existing.id}`, { body });
+      const currentPullRequest = await client.getJson(pullRequestUrl);
+      if (!headSha || currentPullRequest.head?.sha !== headSha) {
+        console.warn(
+          "ChangeReceipt: PR head changed since this run; keeping the newer receipt comment unchanged.",
+        );
       } else {
-        await client.postJson(commentsUrl, { body });
+        const findOwnedReceipt = async () => {
+          const comments = await client.getAllPages(commentsUrl);
+          return comments.find(
+            (comment) =>
+              comment.body?.includes(COMMENT_MARKER) &&
+              comment.user?.type === "Bot" &&
+              comment.user?.login === "github-actions[bot]",
+          );
+        };
+        const updateOwnedReceipt = (comment) =>
+          client.patchJson(`${commentsUrl}/${comment.id}`, { body });
+        const existing = await findOwnedReceipt();
+        if (existing) {
+          await updateOwnedReceipt(existing);
+        } else {
+          try {
+            await client.postJson(commentsUrl, { body });
+          } catch (error) {
+            if (!isTransientApiError(error)) throw error;
+            const reconciled = await findOwnedReceipt();
+            if (reconciled) {
+              await updateOwnedReceipt(reconciled);
+            } else {
+              try {
+                await client.postJson(commentsUrl, { body });
+              } catch (retryError) {
+                if (!isTransientApiError(retryError)) throw retryError;
+                const afterRetry = await findOwnedReceipt();
+                if (afterRetry) await updateOwnedReceipt(afterRetry);
+                else throw retryError;
+              }
+            }
+          }
+        }
       }
     } catch (error) {
       if (!(error instanceof GitHubApiError) || ![403, 404].includes(error.status)) throw error;
