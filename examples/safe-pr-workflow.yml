@@ -1,0 +1,40 @@
+name: Test and receipt
+
+on:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node --test
+
+  receipt:
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+      statuses: read
+      issues: write
+    steps:
+      - id: receipt
+        uses: Cr7-2006/ChangeReceipt@main
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          required-checks: test
+          fail-on-policy: "false"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: change-receipt
+          path: |
+            ${{ steps.receipt.outputs.receipt-path }}
+            ${{ steps.receipt.outputs.json-path }}
